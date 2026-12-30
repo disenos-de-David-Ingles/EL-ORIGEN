@@ -45,6 +45,8 @@ mod tray;
 mod part_options;
 pub(crate) mod layers;
 use layers::{Kind as LayerKind, Layers};
+mod design_ui;
+use design_ui::{DesignUiState, WorkspaceMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -1065,6 +1067,8 @@ pub struct CadApp {
     pub param_has_height: bool,
     pub param_axis_overrides: ParamAxisOverrides,
     pub picking_param_axis: Option<ParamPickState>,
+    pub workspace_mode: WorkspaceMode,
+    pub design_ui: DesignUiState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1365,6 +1369,8 @@ impl Default for CadApp {
             param_has_height: false,
             param_axis_overrides: ParamAxisOverrides::default(),
             picking_param_axis: None,
+            workspace_mode: WorkspaceMode::Troqueles,
+            design_ui: DesignUiState::default(),
         }
     }
 }
@@ -14927,6 +14933,49 @@ impl CadApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    // Selector de modo principal: Troqueles / Diseño (mutuamente excluyentes)
+                    for (mode, label, tip) in [
+                        (
+                            WorkspaceMode::Troqueles,
+                            "Troqueles",
+                            "Modo Troqueles (Cambiar piezas y Biblioteca)",
+                        ),
+                        (
+                            WorkspaceMode::Diseno,
+                            "Diseño",
+                            "Modo Diseño vectorial (oculta Cambiar piezas y Biblioteca)",
+                        ),
+                    ] {
+                        let active = self.workspace_mode == mode;
+                        let fill = if active {
+                            if light {
+                                brand_col
+                            } else {
+                                Color32::from_rgb(0x0c, 0x65, 0x95)
+                            }
+                        } else {
+                            btn_bg
+                        };
+                        let stroke_col = if active { brand_col } else { btn_border };
+                        let fg = if active { Color32::WHITE } else { text_primary };
+                        let btn = egui::Button::new(
+                            RichText::new(label).size(11.5).strong().color(fg),
+                        )
+                        .fill(fill)
+                        .stroke(Stroke::new(1.0_f32, stroke_col))
+                        .corner_radius(5)
+                        .min_size(EguiVec2::new(0.0, 24.0));
+                        if ui.add(btn).on_hover_text(tip).clicked() && !active {
+                            self.workspace_mode = mode;
+                            self.status = match mode {
+                                WorkspaceMode::Troqueles => "Modo Troqueles activado.".into(),
+                                WorkspaceMode::Diseno => "Modo Diseño activado.".into(),
+                            };
+                        }
+                    }
+                    ui.add_space(2.0);
+
                     // Undo / Redo (icon-only back/forward arrows) / Reset
                     for is_redo in [false, true] {
                         let enabled = if is_redo {
@@ -22637,6 +22686,16 @@ impl CadApp {
     }
 
     fn show_left_vertical_dock(&mut self, ctx: &egui::Context) {
+        if self.workspace_mode == WorkspaceMode::Diseno {
+            design_ui::show_design_workspace(
+                &mut self.design_ui,
+                ctx,
+                self.light_mode,
+                &mut self.status,
+            );
+            return;
+        }
+
         self.library.ensure_loaded();
         #[cfg(not(test))]
         if !self.lib_sync_startup_done {

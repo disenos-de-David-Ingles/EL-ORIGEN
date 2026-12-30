@@ -7,10 +7,17 @@ description = "Motor CAD 2D/3D nativo ultrarrápido en Rust (eframe + egui + wgp
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu"] }
 egui = "0.31"
+ecolor = { version = "0.31", features = ["serde"] }
+# Same geometry and curve-preserving path operations as VectorCraft.
+craft-geom = { git = "https://github.com/storytold/craft-libs", rev = "98f178f25fc331ed06c91f17f8c5dab3624b22d8" }
+craft-pathops = { git = "https://github.com/storytold/craft-libs", rev = "98f178f25fc331ed06c91f17f8c5dab3624b22d8" }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+ttf-parser = "0.25"
+epaint_default_fonts = "0.31"
 rstar = "0.12"
 rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 base64 = "0.22"
 flate2 = "1"
@@ -28,3 +35,6 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[patch.crates-io]
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "98f178f25fc331ed06c91f17f8c5dab3624b22d8" }

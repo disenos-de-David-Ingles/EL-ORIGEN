@@ -45,7 +45,7 @@ mod tray;
 mod part_options;
 pub(crate) mod layers;
 use layers::{Kind as LayerKind, Layers};
-mod design_ui;
+pub(crate) mod design_ui;
 use design_ui::{DesignUiState, WorkspaceMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3864,6 +3864,10 @@ impl CadApp {
         }
         if self.gallery.open {
             self.gallery.handle_history_shortcuts(ctx);
+            return;
+        }
+        if self.workspace_mode == WorkspaceMode::Diseno {
+            self.design_ui.keys(ctx, &mut self.status);
             return;
         }
         let (ctrl, shift, alt) = ctx.input(|i| {
@@ -9912,6 +9916,7 @@ impl CadApp {
 
     fn reset_document_state(&mut self) {
         self.import_notice_until = None;
+        self.design_ui = DesignUiState::default();
         self.layers = Layers::default();
         self.active_layer = None;
         self.layer_edit = None;
@@ -9981,6 +9986,11 @@ impl CadApp {
     fn restore_project(&mut self, ctx: &egui::Context, project: Project<Document>) {
         self.replace_document(project.document);
         if let Some(state) = project.workspace {
+            if let Some(scene) = state.design {
+                self.design_ui.load(scene);
+                self.workspace_mode = WorkspaceMode::Diseno;
+                self.design_ui.fit_all();
+            }
             self.layers = state.layers;
             self.sync_hidden_vectors();
             self.preferred_base_pt = state.base;
@@ -10364,6 +10374,7 @@ public class MapiHelper {{\n\
         Project {
             document: &self.doc,
             workspace: Some(Workspace {
+                design: self.design_ui.snapshot().cloned(),
                 layers: self.layers.clone(),
                 base: self.preferred_base_pt,
                 folds: self.fold_snapshot(),
@@ -10387,6 +10398,18 @@ public class MapiHelper {{\n\
         self.gallery.images.hash(&mut hash);
         if let Some(pair) = &self.pair {
             serde_json::to_vec(&pair.saved).ok().hash(&mut hash);
+        }
+        if let Some(scene) = self.design_ui.snapshot() {
+            // Stream the design signature without allocating another serialized project.
+            struct Digest<'a>(&'a mut std::collections::hash_map::DefaultHasher);
+            impl std::io::Write for Digest<'_> {
+                fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                    self.0.write(bytes);
+                    Ok(bytes.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            }
+            serde_json::to_writer(Digest(&mut hash), scene).is_ok().hash(&mut hash);
         }
         self.layers.hash(&mut hash);
         (self.dims_mode as u8).hash(&mut hash);
@@ -10414,13 +10437,14 @@ public class MapiHelper {{\n\
         if let Some(saved) = self.clean_project {
             return self.project_signature() != saved;
         }
-        self.pair.is_some() || !self.gallery.images.is_empty()
+        self.design_ui.snapshot().is_some() || self.pair.is_some() || !self.gallery.images.is_empty()
             || self.layers != Layers::default() || !self.doc.segments.is_empty() || !self.doc.guides.is_empty()
             || !self.doc.bezier_paths.is_empty() || !self.doc.dimensions.is_empty()
             || !self.doc.texts.is_empty() || !self.doc.fills.is_empty() || self.artwork.is_some()
     }
 
     fn confirm_replace(&mut self) -> bool {
+        self.design_ui.finish_pen(false, &mut self.status);
         self.commit_text_edit();
         if !self.has_unsaved_changes() {
             return true;
@@ -10473,6 +10497,7 @@ public class MapiHelper {{\n\
     }
 
     fn save_project_to(&mut self, path: PathBuf) -> bool {
+        self.design_ui.finish_pen(false, &mut self.status);
         self.import_notice_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
             self.status = "Elige un nombre terminado en .tv2.json para guardar el proyecto.".into();
@@ -12097,7 +12122,8 @@ public class MapiHelper {{\n\
         };
         let base_angles = self.resolve_base_fold_angles();
         let max_caps = self.resolve_max_caps();
-        let artwork_xf = self.artwork.as_ref().map(|a| a.effective_3d_transform());
+        let artwork_xf = self.design_ui.projection_transform(self.planar.bbox)
+            .or_else(|| self.artwork.as_ref().map(|a| a.effective_3d_transform()));
 
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.planar.revision.hash(&mut hasher);
@@ -12226,8 +12252,10 @@ public class MapiHelper {{\n\
         };
         let base_angles = self.resolve_base_fold_angles();
         let max_caps = self.resolve_max_caps();
+        self.design_ui.prepare_projection(None, self.planar.bbox, self.artwork.as_ref());
         let mut padded_direct_rgba: Vec<u8> = Vec::new();
         let (artwork_xf, artwork_img_meta) = match self.artwork.as_ref() {
+            _ if self.design_ui.projection().is_some() => (self.design_ui.projection_transform(self.planar.bbox), None),
             Some(a) if a.uses_direct_photo_3d() => {
                 let (raw, ow, oh) = a.effective_3d_rgba();
                 let pad_w = ow + 2;
@@ -12267,6 +12295,9 @@ public class MapiHelper {{\n\
                 })
             }
         });
+        let artwork_img = self.design_ui.projection().map(|p| fold_3d::GlbArtworkInput {
+            width: p.width as usize, height: p.height as usize, rgba: p.pixels, multiply: false,
+        }).or(artwork_img);
         let final_prog = if !kf_specs.is_empty() {
             2.0
         } else if self.fold_progress > 0.01 {
@@ -12532,11 +12563,12 @@ public class MapiHelper {{\n\
     fn render_scene_jpg(&mut self, scene: Option<(&Camera3D, &FoldedMesh3D, u64)>,
         crop: Option<([f32; 4], [f32; 2])>, export_w: u32, export_h: u32,
     ) -> Result<(Vec<u8>, u32, u32), String> {
+        self.design_ui.prepare_projection(None, self.planar.bbox, self.artwork.as_ref());
         let (cam, mesh, mesh_key) = scene.unwrap_or((&self.cam_3d, &self.cached_mesh_3d, self.mesh_3d_key));
         let Some(renderer) = self.photo_renderer_3d.as_mut() else {
             return Err("Renderizador GPU WGPU no disponible para exportar JPG.".into());
         };
-        let art_ref = Self::build_photo_artwork_ref(self.artwork.as_ref());
+        let art_ref = self.design_ui.projection().or_else(|| Self::build_photo_artwork_ref(self.artwork.as_ref()));
         let params = PhotoRenderParams {
             cam, mesh, mesh_key,
             material: self.board_material,
@@ -14662,6 +14694,42 @@ impl eframe::App for CadApp {
 }
 
 impl CadApp {
+    fn draw_shared_canvas(&mut self, painter: &egui::Painter, canvas_rect: Rect, editing: bool) {
+        let empty = std::collections::HashSet::new();
+        // Keep dielines above both the imported artwork and the vector design.
+        renderer_2d::draw_cad_background_and_grid(
+            painter,
+            canvas_rect,
+            &self.cam,
+            self.show_grid,
+            self.light_canvas,
+        );
+        if let Some(art) = &self.artwork {
+            renderer_2d::draw_artwork_underlay(painter, canvas_rect, &self.cam, &self.planar, art);
+        }
+        self.design_ui.draw(painter, canvas_rect, &self.cam, editing);
+        self.spatial.ensure_fresh(&self.doc);
+        let filtered = self.layers.filtered().then(|| self.visible_export());
+        let mut visible_index = SpatialIndex::default();
+        let (drawing, index) = if let Some(doc) = &filtered {
+            visible_index.ensure_fresh(doc);
+            (doc, &visible_index)
+        } else {
+            (&self.doc, &self.spatial)
+        };
+        renderer_2d::draw_cad_entities(
+            painter,
+            canvas_rect,
+            &self.cam,
+            drawing,
+            if editing { &empty } else { &self.selected },
+            index,
+            self.light_canvas,
+            filtered.is_some() || !self.layers.die.hidden,
+            filtered.is_some() || !self.layers.dims.hidden,
+        );
+    }
+
     fn draw_frame(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) {
             if !self.confirm_all_tabs() {
@@ -14967,7 +15035,14 @@ impl CadApp {
                         .corner_radius(5)
                         .min_size(EguiVec2::new(0.0, 24.0));
                         if ui.add(btn).on_hover_text(tip).clicked() && !active {
+                            self.commit_text_edit();
+                            self.set_tool(Tool::Select);
+                            self.design_ui.finish_pen(false, &mut self.status);
+                            self.design_ui.cancel();
                             self.workspace_mode = mode;
+                            if mode == WorkspaceMode::Diseno && self.view_mode == ViewMode::Mode3D {
+                                self.view_mode = ViewMode::Mode2D;
+                            }
                             self.status = match mode {
                                 WorkspaceMode::Troqueles => "Modo Troqueles activado.".into(),
                                 WorkspaceMode::Diseno => "Modo Diseño activado.".into(),
@@ -14978,7 +15053,9 @@ impl CadApp {
 
                     // Undo / Redo (icon-only back/forward arrows) / Reset
                     for is_redo in [false, true] {
-                        let enabled = if is_redo {
+                        let enabled = if self.workspace_mode == WorkspaceMode::Diseno {
+                            self.design_ui.can_history(is_redo)
+                        } else if is_redo {
                             self.doc.can_redo() || !self.fold_redo_stack.is_empty()
                         } else {
                             self.doc.can_undo()
@@ -15013,8 +15090,25 @@ impl CadApp {
                             "Deshacer (Ctrl+Z)"
                         };
                         if resp.on_hover_text(tip).clicked() && enabled {
-                            self.apply_history(ctx, is_redo);
+                            if self.workspace_mode == WorkspaceMode::Diseno {
+                                self.design_ui.history(is_redo);
+                            } else {
+                                self.apply_history(ctx, is_redo);
+                            }
                         }
+                    }
+                    if self.workspace_mode == WorkspaceMode::Diseno {
+                        if ui.button("Abrir").clicked() { self.action_open_any(ctx); }
+                        if ui.button("Guardar").clicked() { self.action_save_project(); }
+                        if ui.button("Guardar como…").clicked() { self.save_project_dialog(); }
+                        if ui.button("Exportar PNG").clicked() { self.design_ui.export_png(&mut self.status); }
+                        ui.separator();
+                        ui.selectable_value(&mut self.view_mode, ViewMode::Mode2D, "2D");
+                        ui.selectable_value(&mut self.view_mode, ViewMode::Split, "2D + 3D");
+                        ui.separator();
+                        ui.checkbox(&mut self.show_grid, "Cuadrícula");
+                        ui.checkbox(&mut self.light_canvas, "Fondo claro");
+                        return;
                     }
                     let reset_col = if light { Color32::from_rgb(0x15, 0x80, 0x3d) } else { Color32::from_rgb(0x4a, 0xde, 0x80) };
                     if ui.button(RichText::new("Reset").color(reset_col)).clicked() && self.confirm_replace() {
@@ -15603,6 +15697,16 @@ impl CadApp {
                 });
 
                 ui.add_space(4.0);
+                if self.workspace_mode == WorkspaceMode::Diseno {
+                    ui.horizontal_wrapped(|ui| {
+                        if self.design_ui.bridge(ui, &mut self.doc, self.layers.die.editable(), &mut self.status) {
+                            self.workspace_mode = WorkspaceMode::Troqueles;
+                            self.design_ui.cancel();
+                        }
+                    });
+                    self.design_ui.toolbar(ui, &mut self.status);
+                    return;
+                }
                 let all_tools = [
                     Tool::Select, Tool::Transform, Tool::Move, Tool::Stretch, Tool::Dimension, Tool::Text, Tool::Line, Tool::Perpendicular,
                     Tool::Pen, Tool::Pencil, Tool::Rect, Tool::Parallel,
@@ -16328,11 +16432,22 @@ impl CadApp {
         // ====================================================================
         // BOTTOM ROW 3 (bottom-most): Dedicated full-width help, shortcuts & tips strip
         // ====================================================================
-        self.show_bottom_help(ctx, light, panel_border, text_primary);
+        if self.workspace_mode == WorkspaceMode::Diseno {
+            egui::TopBottomPanel::bottom("design_status").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(self.design_ui.active_tool.label());
+                    ui.separator();
+                    ui.label(&self.status);
+                });
+            });
+        } else {
+            self.show_bottom_help(ctx, light, panel_border, text_primary);
+        }
 
         // ====================================================================
         // BOTTOM ROWS 1-2: Tool options (left, 2-row wrap) + Program/View tray (right, 2 rows)
         // ====================================================================
+        if self.workspace_mode == WorkspaceMode::Troqueles {
         egui::TopBottomPanel::bottom("cad_bottom_bar")
             .resizable(false)
             .exact_height(98.0)
@@ -18376,6 +18491,8 @@ impl CadApp {
                     });
             });
 
+        }
+
         // ====================================================================
         // FIXED LEFT VERTICAL DOCK: BIBLIOTECA + CAMBIAR PIEZAS
         // ====================================================================
@@ -18414,7 +18531,11 @@ impl CadApp {
         } else {
             self.corrugated_edge_single_tex.as_ref().map(|t| t.id())
         };
-        let exterior_tex_3d = self.artwork.as_ref().map(|a| (a.effective_3d_texture_id(), a.multiply));
+        if self.view_mode != ViewMode::Mode2D {
+            self.design_ui.prepare_projection(Some(ctx), self.planar.bbox, self.artwork.as_ref());
+        }
+        let exterior_tex_3d = self.design_ui.projection_id()
+            .or_else(|| self.artwork.as_ref().map(|a| (a.effective_3d_texture_id(), a.multiply)));
         let max_anim_prog_3d = self.max_anim_progress();
         let fold_steps_ui_3d = self.build_fold_steps_ui();
         let active_step_idx_3d = self.selected_fold_track;
@@ -18442,7 +18563,7 @@ impl CadApp {
         let prev_fold_animating = self.fold_animating;
 
         if self.view_mode == ViewMode::Split {
-            let photo_art = Self::build_photo_artwork_ref(self.artwork.as_ref());
+            let photo_art = self.design_ui.projection().or_else(|| Self::build_photo_artwork_ref(self.artwork.as_ref()));
             let photo_ctx = self.photo_renderer_3d.as_mut().map(|renderer| {
                 viewport_3d::PhotoViewportContext {
                     renderer,
@@ -18518,7 +18639,7 @@ impl CadApp {
                 if self.view_mode == ViewMode::Mode3D {
                     let prev_fp = self.fold_progress;
                     let prev_fa = self.fold_animating;
-                    let photo_art = Self::build_photo_artwork_ref(self.artwork.as_ref());
+                    let photo_art = self.design_ui.projection().or_else(|| Self::build_photo_artwork_ref(self.artwork.as_ref()));
                     let photo_ctx = self.photo_renderer_3d.as_mut().map(|renderer| {
                         viewport_3d::PhotoViewportContext {
                             renderer,
@@ -18583,6 +18704,19 @@ impl CadApp {
                 if self.pending_fit {
                     self.fit_camera_to_doc(canvas_rect);
                     self.pending_fit = false;
+                }
+
+                if self.workspace_mode == WorkspaceMode::Diseno {
+                    self.mouse_over_canvas = response.hovered();
+                    self.last_canvas_rect = Some(canvas_rect);
+                    if !self.design_ui.trace_face(&response, &self.cam, &self.planar, &mut self.status) {
+                        self.design_ui.input(&response, &mut self.cam, &mut self.status);
+                    }
+                    self.draw_shared_canvas(&painter, canvas_rect, true);
+                    self.design_ui.handles(&painter, canvas_rect, &self.cam);
+                    renderer_2d::draw_rulers(&painter, canvas_rect, &self.cam, response.hover_pos(),
+                        &mut self.ruler_cache, self.light_canvas);
+                    return;
                 }
 
                 // Native Windows hardware crosshair cursor (0 ms latency!)
@@ -20849,40 +20983,7 @@ impl CadApp {
                     }
                 }
 
-                // Render 2D Scene in strict bottom-to-top layer order (Foto 3):
-                // 1) Background + Grid
-                // 2) Artwork underlay (Cartón/Blanco fill + independent Photo + infinite-canvas PaintItems)
-                // 3) CAD Dieline entities (Cut/Fold vectors, dims, texts) — ALWAYS ON TOP of artwork/fills/images!
-                // 4) Planar overlay (area names, auto-dims) — ALWAYS ON TOP!
-                // 5) Transform handles for selected Photo or PaintItem — crisp on top!
-                renderer_2d::draw_cad_background_and_grid(
-                    &painter,
-                    canvas_rect,
-                    &self.cam,
-                    self.show_grid,
-                    self.light_canvas,
-                );
-                if let Some(art) = &self.artwork {
-                    renderer_2d::draw_artwork_underlay(&painter, canvas_rect, &self.cam, &self.planar, art);
-                }
-                self.spatial.ensure_fresh(&self.doc);
-                let filtered=self.layers.filtered().then(||self.visible_export());
-                let mut visible_index=SpatialIndex::default();
-                let (drawing,index)=if let Some(doc)=&filtered{
-                    visible_index.ensure_fresh(doc);
-                    (doc,&visible_index)
-                }else{(&self.doc,&self.spatial)};
-                renderer_2d::draw_cad_entities(
-                    &painter,
-                    canvas_rect,
-                    &self.cam,
-                    drawing,
-                    &self.selected,
-                    index,
-                    self.light_canvas,
-                    filtered.is_some() || !self.layers.die.hidden,
-                    filtered.is_some() || !self.layers.dims.hidden,
-                );
+                self.draw_shared_canvas(&painter, canvas_rect, false);
                 // Live preview while dragging a raster Oval, Rect, or Arrow on the canvas
                 if paint_mode_on {
                     if let (Some(p1), Some(sp)) = (self.paint_shape_start, self.last_screen_mouse) {

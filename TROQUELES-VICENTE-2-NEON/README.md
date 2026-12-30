@@ -20,6 +20,29 @@ Abre **troqueles-vicente-2.exe**. Necesitas un controlador gráfico compatible c
 | Espejo, matriz, encuadrar todo | O, R, Q |
 | Deshacer y rehacer | Ctrl+Z, Ctrl+Y |
 
+## Diseño vectorial
+
+Abre un troquel y pulsa **Diseño** arriba a la izquierda. Para ilustrar una cara, pulsa **Calcar cara** y haz clic dentro del cartón. El contorno queda seleccionado, con las ventanas recortadas. Elige un relleno en **Muestras** y cambia a **2D + 3D** para comprobar el plegado. El diseño y el CAD comparten cámara y milímetros. Cada modo tiene su propio historial.
+
+| Acción en Diseño | Control |
+| --- | --- |
+| Seleccionar objetos o moverlos | V, clic o arrastre. Mayús añade o quita objetos |
+| Editar nodos y tiradores | A |
+| Dibujar con pluma | P, clic o arrastre. Enter termina y pulsar el primer nodo cierra |
+| Dibujar rectángulo o elipse | M o L. Mayús mantiene la proporción |
+| Pincel, lápiz, borrar objetos | B, N, Mayús+E |
+| Escribir texto | T, escribe en la barra superior y pulsa en el lienzo |
+| Girar, escalar, copiar apariencia | R, S, I |
+| Orientar un degradado | G y arrastra sobre el objeto |
+| Crear mesa de trabajo | Mayús+O y arrastra |
+| Desplazar y ampliar la vista | Espacio y arrastre, rueda del ratón |
+
+**Alinear** trabaja con la selección o la mesa activa. **Buscatrazos** usa el orden de apilamiento. Para una máscara de opacidad, selecciona dos objetos y pulsa **Crear máscara** en **Transparencia**. Las zonas claras del objeto superior dejan ver el inferior. **Símbolos** permite crear un patrón a partir de un objeto, insertar instancias y redefinirlas juntas. Editar el estilo o los nodos de una instancia la desvincula.
+
+**Guardar** conserva los objetos editables, atributos, capas, muestras, símbolos y mesas en el proyecto `.tv2.json`. **Exportar PNG** genera solo la gráfica de la mesa activa, o de todos los objetos visibles si no hay mesa, hasta 4096 píxeles por lado. El plegado usa una textura de hasta 2048 píxeles por lado. Las marcas de sobreimpresión son metadatos. Los archivos de corte siguen usando la geometría del CAD. **Copiar al CAD** transfiere los contornos seleccionados como curvas de referencia sin asignar cuchillas.
+
+El editor usa las bibliotecas Rust `craft-geom` y `craft-pathops` de VectorCraft, fijadas en Cargo.lock. Dibuja las curvas con tiny-skia y presenta el resultado en el motor wgpu del CAD. No necesita otra instalación de VectorCraft ni abre archivos nativos `.vectorcraft`.
+
 ## CimPACK (.cim)
 
 Pulsa **CIM** junto al icono de carpeta, usa **Ctrl+O** o arrastra el archivo desde el Explorador. El lector funciona en local y convierte las pulgadas internas a milímetros. **Ctrl+S** guarda una copia editable en `.tv2.json`. El CIM original se conserva.

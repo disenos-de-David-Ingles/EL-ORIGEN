@@ -18,6 +18,8 @@ pub struct Project<D> {
 
 #[derive(Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<crate::app::design_ui::Scene>,
     #[serde(default)]
     pub layers: crate::app::layers::Layers,
     pub base: Option<Vec2>,
@@ -142,8 +144,9 @@ pub fn load(path: &Path, max_side: usize) -> Result<Project<Document>, String> {
     let bytes = fs::read(path).map_err(|e| format!("Error leyendo el proyecto: {e}"))?;
     let mut project: Project<Document> =
         serde_json::from_slice(&bytes).map_err(|e| format!("Archivo de proyecto inválido: {e}"))?;
-    if let Some(state) = &project.workspace {
+    if let Some(state) = &mut project.workspace {
         validate_workspace(state, max_side)?;
+        if let Some(scene) = &mut state.design { scene.validate()?; }
     }
     project.document.next_id = next_id(&project.document)?;
     crate::io_cad::normalize_project(&mut project.document);

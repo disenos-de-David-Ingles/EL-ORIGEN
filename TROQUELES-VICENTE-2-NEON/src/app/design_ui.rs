@@ -1,3 +1,14 @@
+use serde::{Deserialize, Serialize};
+mod cad;
+mod canvas;
+mod editor;
+mod panels;
+mod projection;
+mod render;
+#[cfg(test)]
+mod tests;
+pub(crate) use editor::Scene;
+use editor::*;
 use egui::{
     vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect, Response,
     RichText, Sense, Shape, Stroke, StrokeKind, Ui,
@@ -86,7 +97,7 @@ pub enum PaintTarget {
     Stroke,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PaintKind {
     #[default]
     Solid,
@@ -101,7 +112,7 @@ pub enum SwatchView {
     List,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BlendMode {
     #[default]
     Normal,
@@ -140,7 +151,7 @@ impl BlendMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GradientKind {
     #[default]
     Linear,
@@ -158,7 +169,7 @@ impl GradientKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImageMapKind {
     #[default]
     None,
@@ -176,14 +187,15 @@ impl ImageMapKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct GradientStop {
+    pub y: f32,
     pub position: f32, // 0.0..=1.0
     pub color: Color32,
     pub opacity: f32, // 0.0..=100.0
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct DesignLayer {
     pub id: u64,
     pub name: String,
@@ -192,15 +204,14 @@ pub struct DesignLayer {
     pub accent: Color32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SwatchItem {
     pub name: String,
     pub color: Option<Color32>, // None = sin relleno/trazo
 }
 
-pub struct DesignUiState {
-    pub active_tool: DesignTool,
-    pub paint_target: PaintTarget,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Style {
     pub fill_kind: PaintKind,
     pub stroke_kind: PaintKind,
     pub fill_color: Color32,
@@ -208,6 +219,100 @@ pub struct DesignUiState {
     pub stroke_width_mm: f32,
     pub fill_visible: bool,
     pub stroke_visible: bool,
+    pub overprint_fill: bool,
+    pub overprint_stroke: bool,
+    pub image_map: ImageMapKind,
+    pub attr_url: String,
+    pub attr_note: String,
+    pub blend_mode: BlendMode,
+    pub opacity_pct: f32,
+    pub mask_clip: bool,
+    pub mask_invert: bool,
+    pub gradient_kind: GradientKind,
+    pub gradient_angle_deg: f32,
+    pub gradient_aspect_pct: f32,
+    pub gradient_stops: Vec<GradientStop>,
+}
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            fill_kind: PaintKind::Solid,
+            stroke_kind: PaintKind::Solid,
+            fill_color: Color32::WHITE,
+            stroke_color: Color32::from_rgb(0x1e, 0x1e, 0x1e),
+            stroke_width_mm: 0.35,
+            fill_visible: true,
+            stroke_visible: true,
+            overprint_fill: false,
+            overprint_stroke: false,
+            image_map: ImageMapKind::None,
+            attr_url: String::new(),
+            attr_note: String::new(),
+            blend_mode: BlendMode::Normal,
+            opacity_pct: 100.0,
+            mask_clip: true,
+            mask_invert: false,
+            gradient_kind: GradientKind::Linear,
+            gradient_angle_deg: 0.0,
+            gradient_aspect_pct: 100.0,
+            gradient_stops: vec![
+                GradientStop {
+                    y: 0.5,
+                    position: 0.0,
+                    color: Color32::WHITE,
+                    opacity: 100.0,
+                },
+                GradientStop {
+                    y: 0.5,
+                    position: 1.0,
+                    color: Color32::BLACK,
+                    opacity: 100.0,
+                },
+            ],
+        }
+    }
+}
+impl Style {
+    // Apply only edited properties to a mixed selection.
+    fn patch(&self, before: &Self, dest: &mut Self) {
+        macro_rules! copy_changes {
+            ($($field:ident),*) => {
+                $(if self.$field != before.$field { dest.$field.clone_from(&self.$field); })*
+            };
+        }
+        copy_changes!(
+            stroke_width_mm,
+            fill_visible,
+            stroke_visible,
+            overprint_fill,
+            overprint_stroke,
+            image_map,
+            attr_url,
+            attr_note,
+            blend_mode,
+            opacity_pct,
+            mask_clip,
+            mask_invert,
+            gradient_kind,
+            gradient_angle_deg,
+            gradient_aspect_pct,
+            gradient_stops
+        );
+        if self.fill_kind != before.fill_kind || self.fill_color != before.fill_color {
+            dest.fill_color = self.fill_color;
+            dest.fill_kind = self.fill_kind;
+        }
+        if self.stroke_kind != before.stroke_kind || self.stroke_color != before.stroke_color {
+            dest.stroke_color = self.stroke_color;
+            dest.stroke_kind = self.stroke_kind;
+        }
+    }
+}
+pub struct DesignUiState {
+    style: Style,
+    edit: Editor,
+    pub active_tool: DesignTool,
+    pub paint_target: PaintTarget,
 
     // Collapsible sections
     pub open_swatches: bool,
@@ -222,37 +327,14 @@ pub struct DesignUiState {
     pub swatch_view: SwatchView,
     pub open_grays: bool,
     pub open_brights: bool,
-    pub custom_swatches: Vec<SwatchItem>,
     pub selected_custom_swatch: Option<usize>,
-
-    // Attributes
-    pub overprint_fill: bool,
-    pub overprint_stroke: bool,
-    pub image_map: ImageMapKind,
-    pub attr_url: String,
-    pub attr_note: String,
-
-    // Transparency
-    pub blend_mode: BlendMode,
-    pub opacity_pct: f32,
-    pub mask_active: bool,
-    pub mask_clip: bool,
-    pub mask_invert: bool,
-    pub isolate_blending: bool,
-    pub knockout_group: bool,
 
     // Layers
     pub layer_search: String,
-    pub layers: Vec<DesignLayer>,
     pub selected_layer_id: u64,
-    next_layer_id: u64,
 
     // Gradient
-    pub gradient_kind: GradientKind,
     pub editing_gradient: bool,
-    pub gradient_angle_deg: f32,
-    pub gradient_aspect_pct: f32,
-    pub gradient_stops: Vec<GradientStop>,
     pub selected_stop: usize,
 
     // Color panel (CMYK + Hex + HSV spectrum)
@@ -266,14 +348,9 @@ impl Default for DesignUiState {
     fn default() -> Self {
         let mut s = Self {
             active_tool: DesignTool::Select,
+            style: Style::default(),
+            edit: Editor::default(),
             paint_target: PaintTarget::Fill,
-            fill_kind: PaintKind::Solid,
-            stroke_kind: PaintKind::Solid,
-            fill_color: Color32::WHITE,
-            stroke_color: Color32::from_rgb(0x1e, 0x1e, 0x1e),
-            stroke_width_mm: 0.35,
-            fill_visible: true,
-            stroke_visible: true,
 
             open_swatches: true,
             open_attributes: false,
@@ -286,64 +363,27 @@ impl Default for DesignUiState {
             swatch_view: SwatchView::Grid,
             open_grays: true,
             open_brights: true,
-            custom_swatches: Vec::new(),
             selected_custom_swatch: None,
 
-            overprint_fill: false,
-            overprint_stroke: false,
-            image_map: ImageMapKind::None,
-            attr_url: String::new(),
-            attr_note: String::new(),
-
-            blend_mode: BlendMode::Normal,
-            opacity_pct: 100.0,
-            mask_active: false,
-            mask_clip: true,
-            mask_invert: false,
-            isolate_blending: false,
-            knockout_group: false,
-
             layer_search: String::new(),
-            layers: vec![DesignLayer {
-                id: 1,
-                name: "Layer 1".into(),
-                visible: true,
-                locked: false,
-                accent: Color32::from_rgb(0x4f, 0x80, 0xff),
-            }],
             selected_layer_id: 1,
-            next_layer_id: 2,
-
-            gradient_kind: GradientKind::Linear,
             editing_gradient: false,
-            gradient_angle_deg: 0.0,
-            gradient_aspect_pct: 100.0,
-            gradient_stops: vec![
-                GradientStop {
-                    position: 0.0,
-                    color: Color32::WHITE,
-                    opacity: 100.0,
-                },
-                GradientStop {
-                    position: 1.0,
-                    color: Color32::BLACK,
-                    opacity: 100.0,
-                },
-            ],
             selected_stop: 0,
-
-            cmyk: [0.0, 0.0, 0.0, 0.0],
-            hsv: [0.0, 0.0, 1.0],
-            hex_buf: "FFFFFF".into(),
+            cmyk: [0.; 4],
+            hsv: [0., 0., 1.],
+            hex_buf: String::new(),
             recent_colors: vec![
                 Color32::WHITE,
                 Color32::BLACK,
-                Color32::from_rgb(0xe5, 0x39, 0x35),
-                Color32::from_rgb(0x1e, 0x88, 0xe5),
-                Color32::from_rgb(0x43, 0xa0, 0x47),
-                Color32::from_rgb(0xfb, 0xc0, 0x2d),
+                Color32::RED,
+                Color32::BLUE,
+                Color32::GREEN,
+                Color32::YELLOW,
             ],
         };
+        s.edit.panel = [true, true, true, true];
+        s.edit.text = "Texto".into();
+        s.edit.text_size = 12.;
         s.sync_color_controls_from_target();
         s
     }
@@ -352,20 +392,20 @@ impl Default for DesignUiState {
 impl DesignUiState {
     pub fn active_color(&self) -> Color32 {
         match self.paint_target {
-            PaintTarget::Fill => self.fill_color,
-            PaintTarget::Stroke => self.stroke_color,
+            PaintTarget::Fill => self.style.fill_color,
+            PaintTarget::Stroke => self.style.stroke_color,
         }
     }
 
     pub fn set_active_color(&mut self, color: Color32) {
         match self.paint_target {
             PaintTarget::Fill => {
-                self.fill_color = color;
-                self.fill_kind = PaintKind::Solid;
+                self.style.fill_color = color;
+                self.style.fill_kind = PaintKind::Solid;
             }
             PaintTarget::Stroke => {
-                self.stroke_color = color;
-                self.stroke_kind = PaintKind::Solid;
+                self.style.stroke_color = color;
+                self.style.stroke_kind = PaintKind::Solid;
             }
         }
         self.push_recent_color(color);
@@ -374,22 +414,22 @@ impl DesignUiState {
 
     pub fn set_active_paint_kind(&mut self, kind: PaintKind) {
         match self.paint_target {
-            PaintTarget::Fill => self.fill_kind = kind,
-            PaintTarget::Stroke => self.stroke_kind = kind,
+            PaintTarget::Fill => self.style.fill_kind = kind,
+            PaintTarget::Stroke => self.style.stroke_kind = kind,
         }
     }
 
     pub fn swap_fill_and_stroke(&mut self) {
-        std::mem::swap(&mut self.fill_color, &mut self.stroke_color);
-        std::mem::swap(&mut self.fill_kind, &mut self.stroke_kind);
+        std::mem::swap(&mut self.style.fill_color, &mut self.style.stroke_color);
+        std::mem::swap(&mut self.style.fill_kind, &mut self.style.stroke_kind);
         self.sync_color_controls_from_target();
     }
 
     pub fn reset_default_colors(&mut self) {
-        self.fill_color = Color32::WHITE;
-        self.stroke_color = Color32::BLACK;
-        self.fill_kind = PaintKind::Solid;
-        self.stroke_kind = PaintKind::Solid;
+        self.style.fill_color = Color32::WHITE;
+        self.style.stroke_color = Color32::BLACK;
+        self.style.fill_kind = PaintKind::Solid;
+        self.style.stroke_kind = PaintKind::Solid;
         self.sync_color_controls_from_target();
     }
 
@@ -414,8 +454,9 @@ impl DesignUiState {
     }
 
     pub fn add_layer(&mut self) {
-        let id = self.next_layer_id;
-        self.next_layer_id += 1;
+        self.checkpoint();
+        let id = self.edit.scene.next_layer_id;
+        self.edit.scene.next_layer_id += 1;
         let accents = [
             Color32::from_rgb(0x4f, 0x80, 0xff),
             Color32::from_rgb(0xf4, 0x3f, 0x5e),
@@ -425,11 +466,12 @@ impl DesignUiState {
             Color32::from_rgb(0x06, 0xb6, 0xd4),
         ];
         let accent = accents[((id - 1) as usize) % accents.len()];
-        self.layers.insert(
+        self.edit.selected.clear();
+        self.edit.scene.layers.insert(
             0,
             DesignLayer {
                 id,
-                name: format!("Layer {id}"),
+                name: format!("Capa {id}"),
                 visible: true,
                 locked: false,
                 accent,
@@ -440,16 +482,20 @@ impl DesignUiState {
 
     pub fn duplicate_selected_layer(&mut self) {
         let Some(pos) = self
+            .edit
+            .scene
             .layers
             .iter()
             .position(|l| l.id == self.selected_layer_id)
         else {
             return;
         };
-        let src = self.layers[pos].clone();
-        let id = self.next_layer_id;
-        self.next_layer_id += 1;
-        self.layers.insert(
+        self.checkpoint();
+        let src = self.edit.scene.layers[pos].clone();
+        let id = self.edit.scene.next_layer_id;
+        self.edit.scene.next_layer_id += 1;
+        self.copy_layer(src.id, id);
+        self.edit.scene.layers.insert(
             pos,
             DesignLayer {
                 id,
@@ -463,39 +509,66 @@ impl DesignUiState {
     }
 
     pub fn delete_selected_layer(&mut self) {
-        if self.layers.len() <= 1 {
+        if self.edit.scene.layers.len() <= 1 {
             return;
         }
         if let Some(pos) = self
+            .edit
+            .scene
             .layers
             .iter()
             .position(|l| l.id == self.selected_layer_id)
         {
-            self.layers.remove(pos);
-            let next_idx = pos.min(self.layers.len() - 1);
-            self.selected_layer_id = self.layers[next_idx].id;
+            self.checkpoint();
+            self.edit
+                .scene
+                .items
+                .retain(|i| i.layer != self.selected_layer_id);
+            self.edit.selected.clear();
+            self.edit.scene.layers.remove(pos);
+            let next_idx = pos.min(self.edit.scene.layers.len() - 1);
+            self.selected_layer_id = self.edit.scene.layers[next_idx].id;
         }
     }
 
     pub fn reverse_gradient_stops(&mut self) {
-        for stop in &mut self.gradient_stops {
+        for stop in &mut self.style.gradient_stops {
             stop.position = (1.0 - stop.position).clamp(0.0, 1.0);
         }
-        self.gradient_stops
+        self.style
+            .gradient_stops
             .sort_by(|a, b| a.position.total_cmp(&b.position));
     }
 
     pub fn add_gradient_stop(&mut self) {
-        let pos = 0.5;
-        let color = sample_gradient(&self.gradient_stops, pos);
-        self.gradient_stops.push(GradientStop {
+        if self.style.gradient_stops.len() >= 4096 {
+            return;
+        }
+        self.style
+            .gradient_stops
+            .sort_by(|a, b| a.position.total_cmp(&b.position));
+        let pos = self
+            .style
+            .gradient_stops
+            .windows(2)
+            .max_by(|a, b| {
+                (a[1].position - a[0].position).total_cmp(&(b[1].position - b[0].position))
+            })
+            .map_or(0.5, |pair| 0.5 * (pair[0].position + pair[1].position));
+        let c = sample_gradient(&self.style.gradient_stops, pos);
+        let [red, green, blue, alpha] = c.to_srgba_unmultiplied();
+        let color = Color32::from_rgb(red, green, blue);
+        self.style.gradient_stops.push(GradientStop {
+            y: 0.5,
             position: pos,
             color,
-            opacity: 100.0,
+            opacity: alpha as f32 * 100.0 / 255.0,
         });
-        self.gradient_stops
+        self.style
+            .gradient_stops
             .sort_by(|a, b| a.position.total_cmp(&b.position));
         self.selected_stop = self
+            .style
             .gradient_stops
             .iter()
             .position(|s| (s.position - pos).abs() < 1e-4)
@@ -503,12 +576,12 @@ impl DesignUiState {
     }
 
     pub fn remove_selected_gradient_stop(&mut self) {
-        if self.gradient_stops.len() <= 2 {
+        if self.style.gradient_stops.len() <= 2 {
             return;
         }
-        let idx = self.selected_stop.min(self.gradient_stops.len() - 1);
-        self.gradient_stops.remove(idx);
-        self.selected_stop = idx.min(self.gradient_stops.len() - 1);
+        let idx = self.selected_stop.min(self.style.gradient_stops.len() - 1);
+        self.style.gradient_stops.remove(idx);
+        self.selected_stop = idx.min(self.style.gradient_stops.len() - 1);
     }
 }
 
@@ -564,6 +637,12 @@ pub fn show_design_workspace(
     status: &mut String,
 ) {
     let pal = Palette::for_theme(light);
+    let before = (!state.edit.selected.is_empty()
+        && ctx.input(|i| !i.events.is_empty() || i.pointer.primary_down())
+        || ctx.wants_keyboard_input())
+    .then(|| state.style.clone());
+    state.edit.selection_synced = false;
+    let tool = state.active_tool;
 
     // 1. Far-left compact vertical vector tools strip (like Foto 2)
     egui::SidePanel::left("design_tools_strip")
@@ -601,6 +680,7 @@ pub fn show_design_workspace(
                         section_card(ui, &pal, "Muestras", state.open_swatches, |ui| {
                             show_swatches_panel(state, ui, &pal, status);
                         });
+                    state.geometry_panels(ui, &pal, status);
                     state.open_attributes =
                         section_card(ui, &pal, "Atributos", state.open_attributes, |ui| {
                             show_attributes_panel(state, ui, &pal);
@@ -609,15 +689,10 @@ pub fn show_design_workspace(
                         section_card(ui, &pal, "Apariencia", state.open_appearance, |ui| {
                             show_appearance_panel(state, ui, &pal, status);
                         });
-                    state.open_transparency = section_card(
-                        ui,
-                        &pal,
-                        "Transparencia",
-                        state.open_transparency,
-                        |ui| {
+                    state.open_transparency =
+                        section_card(ui, &pal, "Transparencia", state.open_transparency, |ui| {
                             show_transparency_panel(state, ui, &pal, status);
-                        },
-                    );
+                        });
                 });
         });
 
@@ -639,20 +714,20 @@ pub fn show_design_workspace(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    state.open_layers =
-                        section_card(ui, &pal, "Capas", state.open_layers, |ui| {
-                            show_layers_panel(state, ui, &pal, status);
-                        });
+                    state.open_layers = section_card(ui, &pal, "Capas", state.open_layers, |ui| {
+                        show_layers_panel(state, ui, &pal, status);
+                    });
                     state.open_gradient =
                         section_card(ui, &pal, "Degradado", state.open_gradient, |ui| {
                             show_gradient_panel(state, ui, &pal, status);
                         });
-                    state.open_color =
-                        section_card(ui, &pal, "Color", state.open_color, |ui| {
-                            show_color_panel(state, ui, &pal, status);
-                        });
+                    state.open_color = section_card(ui, &pal, "Color", state.open_color, |ui| {
+                        show_color_panel(state, ui, &pal, status);
+                    });
+                    state.resource_panels(ui, &pal, status);
                 });
         });
+    state.finish_panels(before, tool, ctx);
 }
 
 fn section_card(
@@ -669,10 +744,8 @@ fn section_card(
         .show(ui, |ui| {
             // Header bar
             let header_h = 24.0;
-            let (rect, resp) = ui.allocate_exact_size(
-                vec2(ui.available_width(), header_h),
-                Sense::click(),
-            );
+            let (rect, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), header_h), Sense::click());
             let hovered = resp.hovered();
             let p = ui.painter();
             p.rect_filled(
@@ -683,7 +756,11 @@ fn section_card(
                     sw: if open { 0 } else { 4 },
                     se: if open { 0 } else { 4 },
                 },
-                if hovered { pal.btn_hover } else { pal.header_bg },
+                if hovered {
+                    pal.btn_hover
+                } else {
+                    pal.header_bg
+                },
             );
             let chevron = if open { "▾" } else { "▸" };
             p.text(
@@ -715,8 +792,7 @@ fn show_tools_strip(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, statu
                 ui.horizontal(|ui| {
                     for &tool in pair {
                         let active = state.active_tool == tool;
-                        let (rect, resp) =
-                            ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                         let hovered = resp.hovered();
                         let fill = if active {
                             pal.accent_fill
@@ -745,6 +821,7 @@ fn show_tools_strip(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, statu
                             .clicked()
                         {
                             state.active_tool = tool;
+                            state.editing_gradient = tool == DesignTool::Gradient;
                             *status = format!("Diseño · Herramienta: {}", tool.label());
                         }
                     }
@@ -763,8 +840,8 @@ fn show_tools_strip(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, statu
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let active_kind = match state.paint_target {
-                    PaintTarget::Fill => state.fill_kind,
-                    PaintTarget::Stroke => state.stroke_kind,
+                    PaintTarget::Fill => state.style.fill_kind,
+                    PaintTarget::Stroke => state.style.stroke_kind,
                 };
                 for (kind, tip) in [
                     (PaintKind::Solid, "Color sólido"),
@@ -779,7 +856,7 @@ fn show_tools_strip(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, statu
                             p.rect_filled(r.shrink(2.0), 2.0, state.active_color());
                         }
                         PaintKind::Gradient => {
-                            draw_mini_gradient(p, r.shrink(2.0), &state.gradient_stops);
+                            draw_mini_gradient(p, r.shrink(2.0), &state.style.gradient_stops);
                         }
                         PaintKind::None => {
                             p.rect_filled(r.shrink(2.0), 2.0, Color32::WHITE);
@@ -847,14 +924,14 @@ fn draw_fill_stroke_widget(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette
 
     let p = ui.painter();
     let draw_stroke_box = |p: &egui::Painter| {
-        let col = if state.stroke_kind == PaintKind::None {
+        let col = if state.style.stroke_kind == PaintKind::None {
             Color32::WHITE
         } else {
-            state.stroke_color
+            state.style.stroke_color
         };
         p.rect_filled(stroke_rect, 2.0, col);
         p.rect_filled(stroke_rect.shrink(4.5), 1.0, pal.panel_bg);
-        if state.stroke_kind == PaintKind::None {
+        if state.style.stroke_kind == PaintKind::None {
             p.line_segment(
                 [stroke_rect.left_bottom(), stroke_rect.right_top()],
                 Stroke::new(1.5_f32, Color32::from_rgb(0xe5, 0x39, 0x35)),
@@ -865,15 +942,20 @@ fn draw_fill_stroke_widget(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette
         } else {
             pal.border
         };
-        p.rect_stroke(stroke_rect, 2.0, Stroke::new(1.2_f32, border), StrokeKind::Inside);
+        p.rect_stroke(
+            stroke_rect,
+            2.0,
+            Stroke::new(1.2_f32, border),
+            StrokeKind::Inside,
+        );
     };
     let draw_fill_box = |p: &egui::Painter| {
-        match state.fill_kind {
+        match state.style.fill_kind {
             PaintKind::Solid => {
-                p.rect_filled(fill_rect, 2.0, state.fill_color);
+                p.rect_filled(fill_rect, 2.0, state.style.fill_color);
             }
             PaintKind::Gradient => {
-                draw_mini_gradient(p, fill_rect, &state.gradient_stops);
+                draw_mini_gradient(p, fill_rect, &state.style.gradient_stops);
             }
             PaintKind::None => {
                 p.rect_filled(fill_rect, 2.0, Color32::WHITE);
@@ -922,7 +1004,12 @@ fn draw_fill_stroke_widget(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette
     let r2 = Rect::from_min_size(reset_rect.min, vec2(7.0, 7.0));
     p.rect_filled(r1, 1.0, Color32::BLACK);
     p.rect_filled(r2, 1.0, Color32::WHITE);
-    p.rect_stroke(r2, 1.0, Stroke::new(0.8_f32, Color32::BLACK), StrokeKind::Inside);
+    p.rect_stroke(
+        r2,
+        1.0,
+        Stroke::new(0.8_f32, Color32::BLACK),
+        StrokeKind::Inside,
+    );
 
     if fill_resp
         .on_hover_cursor(CursorIcon::PointingHand)
@@ -954,12 +1041,7 @@ fn draw_fill_stroke_widget(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette
     }
 }
 
-fn show_swatches_panel(
-    state: &mut DesignUiState,
-    ui: &mut Ui,
-    pal: &Palette,
-    status: &mut String,
-) {
+fn show_swatches_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, status: &mut String) {
     // Top row: mini fill/stroke indicator + Grid/List toggle
     ui.horizontal(|ui| {
         draw_fill_stroke_widget(state, ui, pal, 30.0);
@@ -969,13 +1051,16 @@ fn show_swatches_panel(
                 (SwatchView::Grid, "⊞", "Vista de cuadrícula"),
             ] {
                 let sel = state.swatch_view == view;
-                let btn = egui::Button::new(
-                    RichText::new(icon)
-                        .size(12.0)
-                        .color(if sel { pal.accent } else { pal.text }),
-                )
+                let btn = egui::Button::new(RichText::new(icon).size(12.0).color(if sel {
+                    pal.accent
+                } else {
+                    pal.text
+                }))
                 .fill(if sel { pal.accent_fill } else { pal.btn_bg })
-                .stroke(Stroke::new(1.0_f32, if sel { pal.accent } else { pal.border }))
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if sel { pal.accent } else { pal.border },
+                ))
                 .min_size(vec2(22.0, 20.0));
                 if ui.add(btn).on_hover_text(tip).clicked() {
                     state.swatch_view = view;
@@ -1024,7 +1109,13 @@ fn show_swatches_panel(
         ("Gris 20%", Some(Color32::from_gray(204))),
         ("Gris 10%", Some(Color32::from_gray(230))),
     ];
-    swatch_group_header(ui, pal, "Grays", gray_swatches.len(), &mut state.open_grays);
+    swatch_group_header(
+        ui,
+        pal,
+        "Grises",
+        gray_swatches.len(),
+        &mut state.open_grays,
+    );
     if state.open_grays {
         render_swatch_collection(state, ui, pal, gray_swatches, status);
     }
@@ -1041,7 +1132,7 @@ fn show_swatches_panel(
     swatch_group_header(
         ui,
         pal,
-        "Brights",
+        "Vivos",
         bright_swatches.len(),
         &mut state.open_brights,
     );
@@ -1049,17 +1140,20 @@ fn show_swatches_panel(
         render_swatch_collection(state, ui, pal, bright_swatches, status);
     }
 
-    if !state.custom_swatches.is_empty() {
+    if !state.edit.scene.custom_swatches.is_empty() {
         ui.add_space(4.0);
         ui.label(
-            RichText::new(format!("Personalizadas ({})", state.custom_swatches.len()))
-                .size(10.5)
-                .color(pal.muted),
+            RichText::new(format!(
+                "Personalizadas ({})",
+                state.edit.scene.custom_swatches.len()
+            ))
+            .size(10.5)
+            .color(pal.muted),
         );
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
             let mut clicked: Option<(usize, Option<Color32>, String)> = None;
-            for (idx, sw) in state.custom_swatches.iter().enumerate() {
+            for (idx, sw) in state.edit.scene.custom_swatches.iter().enumerate() {
                 let is_sel = state.selected_custom_swatch == Some(idx);
                 if draw_swatch_tile(ui, pal, sw.color, &sw.name, is_sel).clicked() {
                     clicked = Some((idx, sw.color, sw.name.clone()));
@@ -1092,8 +1186,9 @@ fn show_swatches_panel(
                 .clicked()
             {
                 if let Some(idx) = state.selected_custom_swatch.take() {
-                    if idx < state.custom_swatches.len() {
-                        state.custom_swatches.remove(idx);
+                    if idx < state.edit.scene.custom_swatches.len() {
+                        state.checkpoint();
+                        state.edit.scene.custom_swatches.remove(idx);
                     }
                 }
             }
@@ -1108,11 +1203,12 @@ fn show_swatches_panel(
             {
                 let c = state.active_color();
                 let name = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
-                state.custom_swatches.push(SwatchItem {
+                state.checkpoint();
+                state.edit.scene.custom_swatches.push(SwatchItem {
                     name: name.clone(),
                     color: Some(c),
                 });
-                state.selected_custom_swatch = Some(state.custom_swatches.len() - 1);
+                state.selected_custom_swatch = Some(state.edit.scene.custom_swatches.len() - 1);
                 *status = format!("Nueva muestra guardada: {name}");
             }
         });
@@ -1154,8 +1250,8 @@ fn render_swatch_collection(
 ) {
     let active_col = state.active_color();
     let active_none = match state.paint_target {
-        PaintTarget::Fill => state.fill_kind == PaintKind::None,
-        PaintTarget::Stroke => state.stroke_kind == PaintKind::None,
+        PaintTarget::Fill => state.style.fill_kind == PaintKind::None,
+        PaintTarget::Stroke => state.style.stroke_kind == PaintKind::None,
     };
     match state.swatch_view {
         SwatchView::Grid => {
@@ -1236,14 +1332,14 @@ fn draw_swatch_tile(
 
 fn show_attributes_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette) {
     ui.horizontal(|ui| {
-        ui.checkbox(&mut state.overprint_fill, "Sobreimp. relleno");
-        ui.checkbox(&mut state.overprint_stroke, "Sobreimp. trazo");
+        ui.checkbox(&mut state.style.overprint_fill, "Sobreimp. relleno");
+        ui.checkbox(&mut state.style.overprint_stroke, "Sobreimp. trazo");
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Mapa de imagen:").size(11.0).color(pal.muted));
         egui::ComboBox::from_id_salt("design_attr_imap")
-            .selected_text(state.image_map.label())
+            .selected_text(state.style.image_map.label())
             .width(105.0)
             .show_ui(ui, |ui| {
                 for kind in [
@@ -1251,20 +1347,20 @@ fn show_attributes_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette) 
                     ImageMapKind::Rectangle,
                     ImageMapKind::Polygon,
                 ] {
-                    ui.selectable_value(&mut state.image_map, kind, kind.label());
+                    ui.selectable_value(&mut state.style.image_map, kind, kind.label());
                 }
             });
     });
     ui.horizontal(|ui| {
         ui.label(RichText::new("URL:").size(11.0).color(pal.muted));
         ui.add(
-            egui::TextEdit::singleline(&mut state.attr_url)
+            egui::TextEdit::singleline(&mut state.style.attr_url)
                 .desired_width(ui.available_width()),
         );
     });
     ui.label(RichText::new("Nota:").size(11.0).color(pal.muted));
     ui.add(
-        egui::TextEdit::multiline(&mut state.attr_note)
+        egui::TextEdit::multiline(&mut state.style.attr_note)
             .desired_rows(2)
             .desired_width(ui.available_width()),
     );
@@ -1278,7 +1374,7 @@ fn show_appearance_panel(
 ) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-        ui.painter().rect_filled(r, 2.0, state.fill_color);
+        ui.painter().rect_filled(r, 2.0, state.style.fill_color);
         ui.painter()
             .rect_stroke(r, 2.0, Stroke::new(1.0_f32, pal.border), StrokeKind::Inside);
         ui.label(
@@ -1292,14 +1388,14 @@ fn show_appearance_panel(
 
     // Trazo row
     ui.horizontal(|ui| {
-        if eye_toggle(ui, pal, state.stroke_visible, "Mostrar/ocultar trazo").clicked() {
-            state.stroke_visible = !state.stroke_visible;
+        if eye_toggle(ui, pal, state.style.stroke_visible, "Mostrar/ocultar trazo").clicked() {
+            state.style.stroke_visible = !state.style.stroke_visible;
         }
         ui.label(RichText::new("Trazo:").size(11.5).color(pal.text));
-        let col = if state.stroke_kind == PaintKind::None {
+        let col = if state.style.stroke_kind == PaintKind::None {
             None
         } else {
-            Some(state.stroke_color)
+            Some(state.style.stroke_color)
         };
         if draw_swatch_tile(
             ui,
@@ -1313,7 +1409,7 @@ fn show_appearance_panel(
             state.select_paint_target(PaintTarget::Stroke);
         }
         ui.add(
-            egui::DragValue::new(&mut state.stroke_width_mm)
+            egui::DragValue::new(&mut state.style.stroke_width_mm)
                 .range(0.0..=50.0)
                 .speed(0.05)
                 .fixed_decimals(2)
@@ -1323,14 +1419,14 @@ fn show_appearance_panel(
 
     // Relleno row
     ui.horizontal(|ui| {
-        if eye_toggle(ui, pal, state.fill_visible, "Mostrar/ocultar relleno").clicked() {
-            state.fill_visible = !state.fill_visible;
+        if eye_toggle(ui, pal, state.style.fill_visible, "Mostrar/ocultar relleno").clicked() {
+            state.style.fill_visible = !state.style.fill_visible;
         }
         ui.label(RichText::new("Relleno:").size(11.5).color(pal.text));
-        let col = if state.fill_kind == PaintKind::None {
+        let col = if state.style.fill_kind == PaintKind::None {
             None
         } else {
-            Some(state.fill_color)
+            Some(state.style.fill_color)
         };
         if draw_swatch_tile(
             ui,
@@ -1343,7 +1439,7 @@ fn show_appearance_panel(
         {
             state.select_paint_target(PaintTarget::Fill);
         }
-        let kind_txt = match state.fill_kind {
+        let kind_txt = match state.style.fill_kind {
             PaintKind::Solid => "Sólido",
             PaintKind::Gradient => "Degradado",
             PaintKind::None => "Ninguno",
@@ -1357,8 +1453,8 @@ fn show_appearance_panel(
         ui.label(
             RichText::new(format!(
                 "Opacidad: {:.0}% ({})",
-                state.opacity_pct,
-                state.blend_mode.label()
+                state.style.opacity_pct,
+                state.style.blend_mode.label()
             ))
             .size(11.0)
             .color(pal.muted),
@@ -1377,8 +1473,8 @@ fn show_appearance_panel(
             .on_hover_text("Activar trazo")
             .clicked()
         {
-            state.stroke_visible = true;
-            state.stroke_kind = PaintKind::Solid;
+            state.style.stroke_visible = true;
+            state.style.stroke_kind = PaintKind::Solid;
             state.select_paint_target(PaintTarget::Stroke);
             *status = "Apariencia: Trazo activado.".into();
         }
@@ -1391,8 +1487,8 @@ fn show_appearance_panel(
             .on_hover_text("Activar relleno")
             .clicked()
         {
-            state.fill_visible = true;
-            state.fill_kind = PaintKind::Solid;
+            state.style.fill_visible = true;
+            state.style.fill_kind = PaintKind::Solid;
             state.select_paint_target(PaintTarget::Fill);
             *status = "Apariencia: Relleno activado.".into();
         }
@@ -1407,11 +1503,11 @@ fn show_appearance_panel(
                 .clicked()
             {
                 state.reset_default_colors();
-                state.stroke_width_mm = 0.35;
-                state.fill_visible = true;
-                state.stroke_visible = true;
-                state.opacity_pct = 100.0;
-                state.blend_mode = BlendMode::Normal;
+                state.style.stroke_width_mm = 0.35;
+                state.style.fill_visible = true;
+                state.style.stroke_visible = true;
+                state.style.opacity_pct = 100.0;
+                state.style.blend_mode = BlendMode::Normal;
                 *status = "Apariencia restablecida.".into();
             }
         });
@@ -1426,82 +1522,67 @@ fn show_transparency_panel(
 ) {
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("design_blend_mode")
-            .selected_text(state.blend_mode.label())
+            .selected_text(state.style.blend_mode.label())
             .width(102.0)
             .show_ui(ui, |ui| {
                 for mode in BlendMode::ALL {
-                    ui.selectable_value(&mut state.blend_mode, mode, mode.label());
+                    ui.selectable_value(&mut state.style.blend_mode, mode, mode.label());
                 }
             });
         ui.label(RichText::new("Opacidad:").size(11.0).color(pal.muted));
         ui.add(
-            egui::DragValue::new(&mut state.opacity_pct)
+            egui::DragValue::new(&mut state.style.opacity_pct)
                 .range(0.0..=100.0)
                 .speed(1.0)
                 .fixed_decimals(0)
                 .suffix("%"),
         );
     });
-    ui.add(
-        egui::Slider::new(&mut state.opacity_pct, 0.0..=100.0)
-            .show_value(false),
-    );
+    ui.add(egui::Slider::new(&mut state.style.opacity_pct, 0.0..=100.0).show_value(false));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         // Preview square
         let (r, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
         let p = ui.painter();
         p.rect_filled(r, 3.0, pal.panel_bg);
-        let alpha = ((state.opacity_pct / 100.0).clamp(0.0, 1.0) * 255.0) as u8;
+        let alpha = ((state.style.opacity_pct / 100.0).clamp(0.0, 1.0) * 255.0) as u8;
         let preview_col = Color32::from_rgba_unmultiplied(
-            state.fill_color.r(),
-            state.fill_color.g(),
-            state.fill_color.b(),
+            state.style.fill_color.r(),
+            state.style.fill_color.g(),
+            state.style.fill_color.b(),
             alpha,
         );
         p.rect_filled(r.shrink(5.0), 2.0, preview_col);
         p.rect_stroke(r, 3.0, Stroke::new(1.0_f32, pal.border), StrokeKind::Inside);
 
         ui.vertical(|ui| {
-            let mask_label = if state.mask_active {
+            let masked = state.has_mask();
+            let mask_label = if masked {
                 "Soltar máscara"
             } else {
                 "Crear máscara"
             };
             if ui
                 .add(
-                    egui::Button::new(RichText::new(mask_label).size(11.0))
-                        .fill(if state.mask_active {
-                            pal.accent_fill
-                        } else {
-                            pal.btn_bg
-                        }),
+                    egui::Button::new(RichText::new(mask_label).size(11.0)).fill(if masked {
+                        pal.accent_fill
+                    } else {
+                        pal.btn_bg
+                    }),
                 )
                 .clicked()
             {
-                state.mask_active = !state.mask_active;
-                *status = if state.mask_active {
-                    "Máscara de opacidad activada.".into()
-                } else {
-                    "Máscara de opacidad soltada.".into()
-                };
+                state.toggle_mask(status);
             }
             ui.horizontal(|ui| {
-                ui.checkbox(&mut state.mask_clip, "Recortar");
-                ui.checkbox(&mut state.mask_invert, "Invertir");
+                ui.checkbox(&mut state.style.mask_clip, "Recortar");
+                ui.checkbox(&mut state.style.mask_invert, "Invertir");
             });
         });
     });
-    ui.checkbox(&mut state.isolate_blending, "Aislar fusión");
-    ui.checkbox(&mut state.knockout_group, "Grupo de exclusión");
 }
 
-fn show_layers_panel(
-    state: &mut DesignUiState,
-    ui: &mut Ui,
-    pal: &Palette,
-    status: &mut String,
-) {
+fn show_layers_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, status: &mut String) {
     ui.add(
         egui::TextEdit::singleline(&mut state.layer_search)
             .hint_text("🔍 Buscar en todo")
@@ -1509,13 +1590,14 @@ fn show_layers_panel(
     );
     ui.add_space(4.0);
 
+    let mut toggle = None;
     let query = state.layer_search.trim().to_lowercase();
     egui::ScrollArea::vertical()
         .id_salt("design_layers_list")
         .max_height(160.0)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            for layer in &mut state.layers {
+            for layer in &mut state.edit.scene.layers {
                 if !query.is_empty() && !layer.name.to_lowercase().contains(&query) {
                     continue;
                 }
@@ -1537,19 +1619,17 @@ fn show_layers_panel(
                         ui.horizontal(|ui| {
                             if eye_toggle(ui, pal, layer.visible, "Mostrar/ocultar capa").clicked()
                             {
-                                layer.visible = !layer.visible;
+                                toggle = Some((layer.id, true));
                             }
                             let lock_txt = if layer.locked { "🔒" } else { "·" };
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(lock_txt)
-                                            .size(11.0)
-                                            .color(if layer.locked {
-                                                pal.accent
-                                            } else {
-                                                pal.muted
-                                            }),
+                                        RichText::new(lock_txt).size(11.0).color(if layer.locked {
+                                            pal.accent
+                                        } else {
+                                            pal.muted
+                                        }),
                                     )
                                     .frame(false)
                                     .min_size(vec2(16.0, 16.0)),
@@ -1557,7 +1637,7 @@ fn show_layers_panel(
                                 .on_hover_text("Bloquear/desbloquear capa")
                                 .clicked()
                             {
-                                layer.locked = !layer.locked;
+                                toggle = Some((layer.id, false));
                             }
                             // Color bar
                             let (bar_r, _) =
@@ -1572,6 +1652,7 @@ fn show_layers_panel(
                             );
                             if name_resp.clicked() {
                                 state.selected_layer_id = layer.id;
+                                state.edit.selected.clear();
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1594,6 +1675,7 @@ fn show_layers_panel(
                                     .clicked()
                                 {
                                     state.selected_layer_id = layer.id;
+                                    state.edit.selected.clear();
                                 }
                             });
                         });
@@ -1604,7 +1686,10 @@ fn show_layers_panel(
     ui.add_space(5.0);
     ui.separator();
     ui.horizontal(|ui| {
-        let count = state.layers.len();
+        if let Some((id, visible)) = toggle {
+            state.toggle_layer(id, visible);
+        }
+        let count = state.edit.scene.layers.len();
         let word = if count == 1 { "capa" } else { "capas" };
         ui.label(
             RichText::new(format!("{count} {word}"))
@@ -1614,7 +1699,7 @@ fn show_layers_panel(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .add_enabled(
-                    state.layers.len() > 1,
+                    state.edit.scene.layers.len() > 1,
                     egui::Button::new(RichText::new("🗑").size(11.0))
                         .fill(pal.btn_bg)
                         .min_size(vec2(22.0, 20.0)),
@@ -1653,12 +1738,7 @@ fn show_layers_panel(
     });
 }
 
-fn show_gradient_panel(
-    state: &mut DesignUiState,
-    ui: &mut Ui,
-    pal: &Palette,
-    status: &mut String,
-) {
+fn show_gradient_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, status: &mut String) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Tipo:").size(11.0).color(pal.muted));
         for kind in [
@@ -1666,16 +1746,19 @@ fn show_gradient_panel(
             GradientKind::Radial,
             GradientKind::Freeform,
         ] {
-            let sel = state.gradient_kind == kind;
-            let btn = egui::Button::new(
-                RichText::new(kind.label())
-                    .size(10.5)
-                    .color(if sel { pal.accent } else { pal.text }),
-            )
+            let sel = state.style.gradient_kind == kind;
+            let btn = egui::Button::new(RichText::new(kind.label()).size(10.5).color(if sel {
+                pal.accent
+            } else {
+                pal.text
+            }))
             .fill(if sel { pal.accent_fill } else { pal.btn_bg })
-            .stroke(Stroke::new(1.0_f32, if sel { pal.accent } else { pal.border }));
+            .stroke(Stroke::new(
+                1.0_f32,
+                if sel { pal.accent } else { pal.border },
+            ));
             if ui.add(btn).clicked() {
-                state.gradient_kind = kind;
+                state.style.gradient_kind = kind;
                 state.set_active_paint_kind(PaintKind::Gradient);
                 *status = format!("Degradado: {}", kind.label());
             }
@@ -1701,6 +1784,7 @@ fn show_gradient_panel(
         if ui.add(edit_btn).clicked() {
             state.editing_gradient = !state.editing_gradient;
             if state.editing_gradient {
+                state.set_active_paint_kind(PaintKind::Gradient);
                 state.active_tool = DesignTool::Gradient;
             }
         }
@@ -1721,7 +1805,7 @@ fn show_gradient_panel(
     ui.horizontal(|ui| {
         ui.label(RichText::new("Ángulo:").size(11.0).color(pal.muted));
         ui.add(
-            egui::DragValue::new(&mut state.gradient_angle_deg)
+            egui::DragValue::new(&mut state.style.gradient_angle_deg)
                 .range(-180.0..=180.0)
                 .speed(1.0)
                 .fixed_decimals(0)
@@ -1729,7 +1813,7 @@ fn show_gradient_panel(
         );
         ui.label(RichText::new("Prop.:").size(11.0).color(pal.muted));
         ui.add(
-            egui::DragValue::new(&mut state.gradient_aspect_pct)
+            egui::DragValue::new(&mut state.style.gradient_aspect_pct)
                 .range(10.0..=1000.0)
                 .speed(1.0)
                 .fixed_decimals(0)
@@ -1742,7 +1826,7 @@ fn show_gradient_panel(
     // Interactive gradient bar + stops
     let bar_w = ui.available_width();
     let (bar_rect, bar_resp) = ui.allocate_exact_size(vec2(bar_w, 22.0), Sense::click());
-    draw_mini_gradient(ui.painter(), bar_rect, &state.gradient_stops);
+    draw_mini_gradient(ui.painter(), bar_rect, &state.style.gradient_stops);
     ui.painter().rect_stroke(
         bar_rect,
         2.0,
@@ -1755,6 +1839,7 @@ fn show_gradient_panel(
         if let Some(pos) = bar_resp.interact_pointer_pos() {
             let t = ((pos.x - bar_rect.left()) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
             if let Some((idx, _)) = state
+                .style
                 .gradient_stops
                 .iter()
                 .enumerate()
@@ -1768,7 +1853,7 @@ fn show_gradient_panel(
     // Stop markers row under bar
     let (stops_rect, _) = ui.allocate_exact_size(vec2(bar_w, 16.0), Sense::hover());
     let mut clicked_stop: Option<usize> = None;
-    for (idx, stop) in state.gradient_stops.iter().enumerate() {
+    for (idx, stop) in state.style.gradient_stops.iter().enumerate() {
         let cx = stops_rect.left() + stop.position.clamp(0.0, 1.0) * stops_rect.width();
         let marker = Rect::from_center_size(Pos2::new(cx, stops_rect.center().y), vec2(12.0, 14.0));
         let resp = ui.interact(
@@ -1790,7 +1875,11 @@ fn show_gradient_panel(
         );
         if resp
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(format!("Parada {} ({:.0}%)", idx + 1, stop.position * 100.0))
+            .on_hover_text(format!(
+                "Parada {} ({:.0}%)",
+                idx + 1,
+                stop.position * 100.0
+            ))
             .clicked()
         {
             clicked_stop = Some(idx);
@@ -1801,14 +1890,30 @@ fn show_gradient_panel(
     }
 
     // Selected stop controls
-    if !state.gradient_stops.is_empty() {
-        let idx = state.selected_stop.min(state.gradient_stops.len() - 1);
+    if !state.style.gradient_stops.is_empty() {
+        let idx = state
+            .selected_stop
+            .min(state.style.gradient_stops.len() - 1);
         state.selected_stop = idx;
-        let mut loc_pct = state.gradient_stops[idx].position * 100.0;
+        if state.style.gradient_kind == GradientKind::Freeform {
+            ui.add(
+                egui::Slider::new(&mut state.style.gradient_stops[idx].y, 0.0..=1.0).text("Altura"),
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.label("Color de parada");
+            if ui
+                .color_edit_button_srgba(&mut state.style.gradient_stops[idx].color)
+                .changed()
+            {
+                state.set_active_paint_kind(PaintKind::Gradient);
+            }
+        });
+        let mut loc_pct = state.style.gradient_stops[idx].position * 100.0;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Opac.:").size(10.5).color(pal.muted));
             ui.add(
-                egui::DragValue::new(&mut state.gradient_stops[idx].opacity)
+                egui::DragValue::new(&mut state.style.gradient_stops[idx].opacity)
                     .range(0.0..=100.0)
                     .speed(1.0)
                     .fixed_decimals(0)
@@ -1825,7 +1930,7 @@ fn show_gradient_panel(
                 )
                 .changed()
             {
-                state.gradient_stops[idx].position = (loc_pct / 100.0).clamp(0.0, 1.0);
+                state.style.gradient_stops[idx].position = (loc_pct / 100.0).clamp(0.0, 1.0);
             }
         });
         ui.horizontal(|ui| {
@@ -1837,12 +1942,13 @@ fn show_gradient_panel(
                 .clicked()
             {
                 let c = state.active_color();
-                state.gradient_stops[idx].color = c;
+                state.style.gradient_stops[idx].color = c;
+                state.set_active_paint_kind(PaintKind::Gradient);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
-                        state.gradient_stops.len() > 2,
+                        state.style.gradient_stops.len() > 2,
                         egui::Button::new(RichText::new("🗑").size(11.0))
                             .fill(pal.btn_bg)
                             .min_size(vec2(22.0, 20.0)),
@@ -1932,12 +2038,12 @@ fn show_color_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, statu
             if let Some(c) = parse_hex_color(&state.hex_buf) {
                 match state.paint_target {
                     PaintTarget::Fill => {
-                        state.fill_color = c;
-                        state.fill_kind = PaintKind::Solid;
+                        state.style.fill_color = c;
+                        state.style.fill_kind = PaintKind::Solid;
                     }
                     PaintTarget::Stroke => {
-                        state.stroke_color = c;
-                        state.stroke_kind = PaintKind::Solid;
+                        state.style.stroke_color = c;
+                        state.style.stroke_kind = PaintKind::Solid;
                     }
                 }
                 state.cmyk = rgb_to_cmyk(c);
@@ -1968,16 +2074,10 @@ fn show_color_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, statu
         // Crosshair
         let cx = spec_rect.left() + state.hsv[0].clamp(0.0, 1.0) * spec_rect.width();
         let cy = spec_rect.top() + (1.0 - state.hsv[1].clamp(0.0, 1.0)) * spec_rect.height();
-        ui.painter().circle_stroke(
-            Pos2::new(cx, cy),
-            4.5,
-            Stroke::new(1.5_f32, Color32::WHITE),
-        );
-        ui.painter().circle_stroke(
-            Pos2::new(cx, cy),
-            5.5,
-            Stroke::new(1.0_f32, Color32::BLACK),
-        );
+        ui.painter()
+            .circle_stroke(Pos2::new(cx, cy), 4.5, Stroke::new(1.5_f32, Color32::WHITE));
+        ui.painter()
+            .circle_stroke(Pos2::new(cx, cy), 5.5, Stroke::new(1.0_f32, Color32::BLACK));
         if spec_resp.clicked() || spec_resp.dragged() {
             if let Some(p) = spec_resp.interact_pointer_pos() {
                 let h = ((p.x - spec_rect.left()) / spec_rect.width().max(1.0)).clamp(0.0, 1.0);
@@ -2002,7 +2102,10 @@ fn show_color_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, statu
             let y0 = val_rect.top() + t0 * val_rect.height();
             let y1 = val_rect.top() + t1 * val_rect.height();
             ui.painter().rect_filled(
-                Rect::from_min_max(Pos2::new(val_rect.left(), y0), Pos2::new(val_rect.right(), y1)),
+                Rect::from_min_max(
+                    Pos2::new(val_rect.left(), y0),
+                    Pos2::new(val_rect.right(), y1),
+                ),
                 0.0,
                 col,
             );
@@ -2015,13 +2118,15 @@ fn show_color_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, statu
         );
         let vy = val_rect.top() + (1.0 - state.hsv[2].clamp(0.0, 1.0)) * val_rect.height();
         ui.painter().line_segment(
-            [Pos2::new(val_rect.left(), vy), Pos2::new(val_rect.right(), vy)],
+            [
+                Pos2::new(val_rect.left(), vy),
+                Pos2::new(val_rect.right(), vy),
+            ],
             Stroke::new(2.0_f32, pal.accent),
         );
         if val_resp.clicked() || val_resp.dragged() {
             if let Some(p) = val_resp.interact_pointer_pos() {
-                let v =
-                    (1.0 - (p.y - val_rect.top()) / val_rect.height().max(1.0)).clamp(0.0, 1.0);
+                let v = (1.0 - (p.y - val_rect.top()) / val_rect.height().max(1.0)).clamp(0.0, 1.0);
                 state.hsv[2] = v;
                 let c = hsv_to_rgb(state.hsv);
                 state.set_active_color(c);
@@ -2030,7 +2135,11 @@ fn show_color_panel(state: &mut DesignUiState, ui: &mut Ui, pal: &Palette, statu
     });
 
     ui.add_space(5.0);
-    ui.label(RichText::new("Colores recientes").size(10.5).color(pal.muted));
+    ui.label(
+        RichText::new("Colores recientes")
+            .size(10.5)
+            .color(pal.muted),
+    );
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
         let recents = state.recent_colors.clone();
@@ -2067,8 +2176,12 @@ fn cmyk_gradient_slider(
             col,
         );
     }
-    ui.painter()
-        .rect_stroke(bar, 1.5, Stroke::new(0.8_f32, pal.border), StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        bar,
+        1.5,
+        Stroke::new(0.8_f32, pal.border),
+        StrokeKind::Inside,
+    );
 
     let tx = bar.left() + (*value / 100.0).clamp(0.0, 1.0) * bar.width();
     let tri = vec![
@@ -2081,8 +2194,8 @@ fn cmyk_gradient_slider(
 
     if resp.clicked() || resp.dragged() {
         if let Some(p) = resp.interact_pointer_pos() {
-            let new_val = (((p.x - bar.left()) / bar.width().max(1.0)).clamp(0.0, 1.0) * 100.0)
-                .round();
+            let new_val =
+                (((p.x - bar.left()) / bar.width().max(1.0)).clamp(0.0, 1.0) * 100.0).round();
             if (new_val - *value).abs() > 0.01 {
                 *value = new_val;
                 return true;
@@ -2166,17 +2279,18 @@ fn draw_design_tool_icon(painter: &egui::Painter, rect: Rect, tool: DesignTool, 
             painter.add(Shape::convex_polygon(pts, fg, Stroke::NONE));
         }
         DesignTool::DirectSelect => {
-            let pts = vec![
-                pt(-0.6, -0.8),
-                pt(-0.6, 0.75),
-                pt(-0.1, 0.3),
-                pt(0.65, 0.2),
-            ];
+            let pts = vec![pt(-0.6, -0.8), pt(-0.6, 0.75), pt(-0.1, 0.3), pt(0.65, 0.2)];
             painter.add(Shape::closed_line(pts, st));
         }
         DesignTool::Pen => {
             painter.add(Shape::closed_line(
-                vec![pt(0.0, -0.85), pt(0.55, 0.15), pt(0.25, 0.8), pt(-0.25, 0.8), pt(-0.55, 0.15)],
+                vec![
+                    pt(0.0, -0.85),
+                    pt(0.55, 0.15),
+                    pt(0.25, 0.8),
+                    pt(-0.25, 0.8),
+                    pt(-0.55, 0.15),
+                ],
                 st,
             ));
             painter.line_segment([pt(0.0, -0.85), pt(0.0, 0.1)], st);
@@ -2184,14 +2298,25 @@ fn draw_design_tool_icon(painter: &egui::Painter, rect: Rect, tool: DesignTool, 
         }
         DesignTool::Curvature => {
             painter.add(Shape::line(
-                vec![pt(-0.75, 0.55), pt(-0.2, -0.55), pt(0.35, -0.45), pt(0.75, 0.45)],
+                vec![
+                    pt(-0.75, 0.55),
+                    pt(-0.2, -0.55),
+                    pt(0.35, -0.45),
+                    pt(0.75, 0.45),
+                ],
                 st,
             ));
             painter.circle_filled(pt(-0.2, -0.55), 2.0, fg);
             painter.circle_filled(pt(0.75, 0.45), 2.0, fg);
         }
         DesignTool::Text => {
-            painter.text(c, Align2::CENTER_CENTER, "T", FontId::proportional(14.0), fg);
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                "T",
+                FontId::proportional(14.0),
+                fg,
+            );
         }
         DesignTool::Line => {
             painter.line_segment([pt(-0.75, 0.75), pt(0.75, -0.75)], st);
@@ -2212,7 +2337,12 @@ fn draw_design_tool_icon(painter: &egui::Painter, rect: Rect, tool: DesignTool, 
             painter.line_segment([pt(-0.75, 0.75), pt(-0.65, 0.35)], st);
         }
         DesignTool::Eraser => {
-            let pts = vec![pt(-0.2, -0.65), pt(0.75, 0.05), pt(0.2, 0.75), pt(-0.75, 0.05)];
+            let pts = vec![
+                pt(-0.2, -0.65),
+                pt(0.75, 0.05),
+                pt(0.2, 0.75),
+                pt(-0.75, 0.05),
+            ];
             painter.add(Shape::closed_line(pts, st));
             painter.line_segment([pt(-0.2, 0.75), pt(0.75, 0.75)], st);
         }
@@ -2279,31 +2409,37 @@ pub fn sample_gradient(stops: &[GradientStop], t: f32) -> Color32 {
         return Color32::WHITE;
     }
     let t = t.clamp(0.0, 1.0);
-    let mut sorted: Vec<&GradientStop> = stops.iter().collect();
-    sorted.sort_by(|a, b| a.position.total_cmp(&b.position));
-    if t <= sorted[0].position {
-        return sorted[0].color;
-    }
-    if let Some(last) = sorted.last() {
-        if t >= last.position {
-            return last.color;
+    let mut lower = None;
+    let mut upper = None;
+    for stop in stops {
+        if stop.position <= t && lower.is_none_or(|a: &GradientStop| a.position < stop.position) {
+            lower = Some(stop);
+        }
+        if stop.position >= t && upper.is_none_or(|b: &GradientStop| b.position > stop.position) {
+            upper = Some(stop);
         }
     }
-    for win in sorted.windows(2) {
-        let a = win[0];
-        let b = win[1];
-        if t >= a.position && t <= b.position {
-            let span = (b.position - a.position).max(1e-5);
-            return lerp_color(a.color, b.color, (t - a.position) / span);
-        }
+    let color = |stop: &GradientStop| stop.color.gamma_multiply(stop.opacity * 0.01);
+    match (lower, upper) {
+        (Some(a), Some(b)) => lerp_color(
+            color(a),
+            color(b),
+            (t - a.position) / (b.position - a.position).max(1e-5),
+        ),
+        (Some(a), _) | (_, Some(a)) => color(a),
+        _ => Color32::WHITE,
     }
-    sorted[0].color
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let lerp = |u: u8, v: u8| ((u as f32) + ((v as f32) - (u as f32)) * t).round() as u8;
-    Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
+    Color32::from_rgba_premultiplied(
+        lerp(a.r(), b.r()),
+        lerp(a.g(), b.g()),
+        lerp(a.b(), b.b()),
+        lerp(a.a(), b.a()),
+    )
 }
 
 pub fn rgb_to_cmyk(c: Color32) -> [f32; 4] {
@@ -2386,7 +2522,7 @@ pub fn parse_hex_color(input: &str) -> Option<Color32> {
 }
 
 #[cfg(test)]
-mod tests {
+mod control_tests {
     use super::*;
 
     #[test]
@@ -2399,24 +2535,24 @@ mod tests {
         let mut s = DesignUiState::default();
         s.set_active_color(Color32::from_rgb(0xff, 0x00, 0x00));
         s.swap_fill_and_stroke();
-        assert_eq!(s.stroke_color, Color32::from_rgb(0xff, 0x00, 0x00));
+        assert_eq!(s.style.stroke_color, Color32::from_rgb(0xff, 0x00, 0x00));
         s.reset_default_colors();
-        assert_eq!(s.fill_color, Color32::WHITE);
-        assert_eq!(s.stroke_color, Color32::BLACK);
+        assert_eq!(s.style.fill_color, Color32::WHITE);
+        assert_eq!(s.style.stroke_color, Color32::BLACK);
     }
 
     #[test]
     fn layers_add_duplicate_and_keep_at_least_one() {
         let mut s = DesignUiState::default();
-        assert_eq!(s.layers.len(), 1);
+        assert_eq!(s.edit.scene.layers.len(), 1);
         s.delete_selected_layer();
-        assert_eq!(s.layers.len(), 1);
+        assert_eq!(s.edit.scene.layers.len(), 1);
         s.add_layer();
-        assert_eq!(s.layers.len(), 2);
+        assert_eq!(s.edit.scene.layers.len(), 2);
         s.duplicate_selected_layer();
-        assert_eq!(s.layers.len(), 3);
+        assert_eq!(s.edit.scene.layers.len(), 3);
         s.delete_selected_layer();
-        assert_eq!(s.layers.len(), 2);
+        assert_eq!(s.edit.scene.layers.len(), 2);
     }
 
     #[test]
@@ -2431,14 +2567,14 @@ mod tests {
     #[test]
     fn gradient_stops_add_reverse_remove() {
         let mut s = DesignUiState::default();
-        assert_eq!(s.gradient_stops.len(), 2);
+        assert_eq!(s.style.gradient_stops.len(), 2);
         s.remove_selected_gradient_stop();
-        assert_eq!(s.gradient_stops.len(), 2);
+        assert_eq!(s.style.gradient_stops.len(), 2);
         s.add_gradient_stop();
-        assert_eq!(s.gradient_stops.len(), 3);
+        assert_eq!(s.style.gradient_stops.len(), 3);
         s.reverse_gradient_stops();
-        assert!((s.gradient_stops[0].position - 0.0).abs() < 1e-4);
+        assert!((s.style.gradient_stops[0].position - 0.0).abs() < 1e-4);
         s.remove_selected_gradient_stop();
-        assert_eq!(s.gradient_stops.len(), 2);
+        assert_eq!(s.style.gradient_stops.len(), 2);
     }
 }

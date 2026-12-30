@@ -40,6 +40,7 @@ impl CadApp {
     }
 
     pub(super) fn prepare_tab(&mut self) {
+        self.design_ui.finish_pen(false, &mut self.status);
         self.commit_text_edit();
         if self.last_project_path.is_some()
             || !self.tab_label.is_empty()
@@ -71,6 +72,7 @@ impl CadApp {
             return;
         }
         self.commit_text_edit();
+        self.design_ui.release_cache();
         let mut next = self.tabs.others.remove(index - usize::from(index > old));
         // Keep the renderer, library sync, preferences and clipboard in the
         // foreground. The selected model, cameras and histories are per tab.

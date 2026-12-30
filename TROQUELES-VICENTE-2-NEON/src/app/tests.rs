@@ -2008,3 +2008,38 @@ fn line_red_dot_snaps_0_45_90_and_move_is_always_free_and_select_picks_line_or_v
     assert_eq!(app.selected, HashSet::from([sid]));
     assert!(app.selected_vertices.is_empty());
 }
+
+#[test]
+fn design_canvas_survives_save_tabs_and_undo_without_editing_die() {
+    use egui::{Event::PointerMoved, PointerButton::Primary};
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    app.workspace_mode = WorkspaceMode::Diseno;
+    app.doc.add_segment(Vec2::ZERO, Vec2::new(25., 0.), StrokeKind::Cut, None, None).unwrap();
+    app.pending_fit = false;
+    cad_frame(&mut app, &ctx, vec![]);
+    cad_frame(&mut app, &ctx, vec![key_down(Key::M)]);
+    assert_eq!(app.design_ui.active_tool, design_ui::DesignTool::Rect);
+    let center = app.last_canvas_rect.unwrap().center();
+    let end = center + egui::vec2(80., 60.);
+    cad_frame(&mut app, &ctx, vec![PointerMoved(center), pointer_button(center, Primary, true)]);
+    cad_frame(&mut app, &ctx, vec![PointerMoved(end)]);
+    cad_frame(&mut app, &ctx, vec![pointer_button(end, Primary, false)]);
+    assert!(app.design_ui.snapshot().is_some());
+    let path = test_project("diseno.tv2.json");
+    assert!(app.save_project_to(path.clone()));
+    assert!(!app.has_unsaved_changes());
+    app.new_tab();
+    assert!(app.design_ui.snapshot().is_none());
+    app.switch_tab(0);
+    app.design_ui.history(false);
+    assert!(app.design_ui.snapshot().is_none());
+    assert!(app.has_unsaved_changes());
+    assert_eq!(app.doc.segments.len(), 1);
+    let loaded = project::load(&path, 4096).unwrap();
+    app.restore_project(&ctx, loaded);
+    assert!(app.design_ui.snapshot().is_some());
+    assert_eq!(app.workspace_mode, WorkspaceMode::Diseno);
+    assert!(!app.has_unsaved_changes());
+    fs::remove_file(path).unwrap();
+}
